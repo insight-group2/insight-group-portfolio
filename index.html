@@ -1208,6 +1208,8 @@
       </div>
     </dialog>
 
+    <script src="supabase-config.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script>
       const CONFIG = {
         email: 'somotunayodeji@gmail.com',
@@ -1229,114 +1231,13 @@
         Animation: 'Animator',
         'AI Video Creation': 'Creator',
       };
-      // Add real projects here. Image paths are relative; url, role, and creatorName are optional.
-      const P = [
-        {
-          title: 'Church Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A design for CAF International Goodwomen Anniversary, sponsored by CAF International Goodwomen.',
-          image: 'images/caf_goodwomen_1.jpg',
-          creatorName: 'Emmanuel Ayodeji Somotun',
-        },
-        {
-          title: 'Church Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A countdown design for CAF International Goodmen Anniversary, sponsored by CAF International Goodmen.',
-          image: 'images/caf_goodmen_1.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Church Flyer Design',
-          category: 'Graphic Design',
-          description: "A quote design gotten from Bro Richard Moses's sermon",
-          image: 'images/caf_youth_1.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Birthday Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A birthday flyer design for Mr. Samuel, sponsored by the CAF International Youth Arm',
-          image: 'images/caf_youth_2.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A flyer designed for CAF International Youth, wishing everyone a merry chrismas',
-          image: 'images/caf_youth_3.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            "A promotional flyer designed for the School of Physical Sciences (SPS), welcoming students and introducing them to the school's departments.",
-          image: 'images/fabulous_client_1.png',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A flyer designed to say thank you for all the birthday wishes.',
-          image: 'images/me_2.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A flyer designed to say thank you for all the birthday wishes.',
-          image: 'images/random_client_1.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A webinar flyer designed for FUTA students on how to spend your holiday, hosted by Idowu Raymond.',
-          image: 'images/raymond_client_1.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description: 'A promotional flyer designed for FUTA students.',
-          image: 'images/tac_1.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A flyer designed to say thank you for all the birthday wishes.',
-          image: 'images/me_2.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'Flyer Design',
-          category: 'Graphic Design',
-          description:
-            'A flyer designed to say thank you for all the birthday wishes.',
-          image: 'images/me_2.jpg',
-          creatorName: '',
-        },
-        {
-          title: 'CAF International Church Website',
-          category: 'Website Design',
-          description:
-            'Developed a church website that presents the fellowship, shares service information, and provides access to sermons, events and other church resources.',
-          image: '',
-          creatorName: '',
-          url: 'https://caf-intl.vercel.app',
-          role: 'Full-Stack Developer',
-          size: 'w',
-        },
-      ];
+      let P = [];
+      let publicProjectsLoaded = false;
+      let publicProjectsError = '';
+      const publicSupabase = window.supabase.createClient(
+        window.SUPABASE_CONFIG.url,
+        window.SUPABASE_CONFIG.publishableKey,
+      );
       const S = [
         [
           'Graphic Design',
@@ -1363,7 +1264,7 @@
         $$ = (s, r = document) => [...r.querySelectorAll(s)];
       $('#yr').textContent = new Date().getFullYear();
       $('#mail').href = 'mailto:' + CONFIG.email;
-      $('#mail').textContent = CONFIG.email;
+      $('#mail').textContent = 'Email';
       $('#wa').href = CONFIG.whatsapp;
       // nav
       const hd = $('#hd'),
@@ -1399,6 +1300,47 @@
         expanded = false;
       const grid = $('#grid'),
         fl = $('.filters');
+      function publicImageUrl(imagePath) {
+        if (!imagePath) return '';
+        const { data } = publicSupabase.storage
+          .from('project-images')
+          .getPublicUrl(imagePath);
+        return data?.publicUrl || '';
+      }
+      async function loadPublicProjects() {
+        grid.innerHTML =
+          '<p class="empty" role="status">Loading projects…</p>';
+        const { data, error } = await publicSupabase
+          .from('projects')
+          .select(
+            'id,title,category,description,image_path,image_alt,project_url,creator_name,role,size,published,display_order',
+          )
+          .eq('published', true)
+          .order('display_order', { ascending: true })
+          .order('created_at', { ascending: true });
+
+        if (error) {
+          publicProjectsError =
+            'Projects could not be loaded. Please try again later.';
+          publicProjectsLoaded = true;
+          renderGallery();
+          return;
+        }
+
+        P = (data || []).map((project) => ({
+          title: project.title,
+          category: project.category,
+          description: project.description,
+          image: publicImageUrl(project.image_path),
+          imageAlt: project.image_alt || project.title || '',
+          url: project.project_url || '',
+          creatorName: project.creator_name || '',
+          role: project.role || '',
+          size: project.size || '',
+        }));
+        publicProjectsLoaded = true;
+        renderGallery();
+      }
       fl.innerHTML = ['All Work', ...CATS]
         .map(
           (c) =>
@@ -1406,6 +1348,16 @@
         )
         .join('');
       function renderGallery() {
+        if (!publicProjectsLoaded) {
+          grid.innerHTML =
+            '<p class="empty" role="status">Loading projects…</p>';
+          return;
+        }
+        if (publicProjectsError) {
+          grid.innerHTML =
+            `<p class="empty" role="alert">${publicProjectsError}</p>`;
+          return;
+        }
         const projects = P.map((p, i) => ({ project: p, index: i })).filter(
           ({ project }) => cur === 'All Work' || project.category === cur,
         );
@@ -1425,6 +1377,7 @@
           : '<p class="empty" role="status">No projects have been added to this category yet.</p>';
       }
       renderGallery();
+      loadPublicProjects();
       function filt(c) {
         cur = c;
         expanded = false;

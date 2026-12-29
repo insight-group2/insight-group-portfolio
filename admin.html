@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>Insight Group Admin</title>
+    <meta name="robots" content="noindex,nofollow" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,800&family=Instrument+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="admin.css" />
+  </head>
+  <body>
+    <main id="app">
+      <section id="login-view" class="login-view" hidden>
+        <div class="login-card">
+          <p class="eyebrow">Insight Group</p>
+          <h1>Portfolio admin</h1>
+          <p class="muted">Sign in with your administrator account.</p>
+          <form id="login-form" novalidate>
+            <label>
+              Email
+              <input
+                id="login-email"
+                name="email"
+                type="email"
+                autocomplete="email"
+                required
+              />
+            </label>
+            <label>
+              Password
+              <input
+                id="login-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                required
+              />
+            </label>
+            <button class="btn primary" type="submit">Sign in</button>
+            <p id="login-status" class="status" role="alert"></p>
+          </form>
+        </div>
+      </section>
+
+      <section id="dashboard-view" hidden>
+        <header class="admin-header">
+          <div>
+            <p class="eyebrow">Insight Group</p>
+            <h1>Project dashboard</h1>
+          </div>
+          <div class="header-actions">
+            <span id="admin-user" class="admin-user"></span>
+            <button id="sign-out" class="btn secondary" type="button">
+              Sign out
+            </button>
+          </div>
+        </header>
+
+        <div class="stats" aria-label="Project statistics">
+          <article>
+            <span>Total projects</span>
+            <strong id="total-count">0</strong>
+          </article>
+          <article>
+            <span>Published</span>
+            <strong id="published-count">0</strong>
+          </article>
+          <article>
+            <span>Drafts</span>
+            <strong id="draft-count">0</strong>
+          </article>
+        </div>
+
+        <section class="panel projects-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Projects</h2>
+              <p class="muted">Create, update and publish portfolio projects.</p>
+            </div>
+            <button id="add-project" class="btn primary" type="button">
+              Add project
+            </button>
+          </div>
+
+          <label class="search">
+            Search projects
+            <input
+              id="project-search"
+              type="search"
+              placeholder="Search title or category"
+              autocomplete="off"
+            />
+          </label>
+
+          <p id="global-status" class="status" role="status"></p>
+          <div id="loading-state" class="state">Loading projects…</div>
+          <div id="empty-state" class="state" hidden>No projects found.</div>
+          <div id="project-list" class="project-list"></div>
+        </section>
+      </section>
+    </main>
+
+    <dialog id="project-dialog" class="project-dialog">
+      <form id="project-form" novalidate>
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">Portfolio project</p>
+            <h2 id="form-title">Add project</h2>
+          </div>
+          <button
+            id="close-project-dialog"
+            class="icon-button"
+            type="button"
+            aria-label="Close project form"
+          >
+            ×
+          </button>
+        </div>
+
+        <div class="form-grid">
+          <label class="wide">
+            Title
+            <input name="title" maxlength="160" required />
+          </label>
+          <label>
+            Category
+            <select name="category" required>
+              <option value="">Choose a category</option>
+              <option>Graphic Design</option>
+              <option>Website Design</option>
+              <option>Motion Graphics</option>
+              <option>Animation</option>
+              <option>AI Video Creation</option>
+            </select>
+          </label>
+          <label>
+            Role
+            <input name="role" maxlength="120" />
+          </label>
+          <label class="wide">
+            Description
+            <textarea name="description" maxlength="2000" rows="5" required></textarea>
+          </label>
+          <label>
+            Creator name
+            <input name="creator_name" maxlength="160" />
+          </label>
+          <label>
+            Project URL
+            <input name="project_url" type="url" inputmode="url" />
+          </label>
+          <label>
+            Image alt text
+            <input name="image_alt" maxlength="240" />
+          </label>
+          <label>
+            Card size
+            <select name="size">
+              <option value="">Default</option>
+              <option value="w">Wide</option>
+              <option value="t">Tall</option>
+              <option value="sq">Square</option>
+            </select>
+          </label>
+          <label>
+            Display order
+            <input
+              name="display_order"
+              type="number"
+              min="1"
+              max="999999"
+              placeholder="Bottom"
+            />
+            <span class="field-help">
+              1-based position. Leave blank to place a new project at the bottom.
+            </span>
+          </label>
+          <label class="checkbox-label">
+            <input name="published" type="checkbox" />
+            Published
+          </label>
+
+          <fieldset class="image-field wide">
+            <legend>Project image</legend>
+            <div
+              class="image-drop-area"
+              id="image-drop-area"
+              role="button"
+              tabindex="0"
+              aria-controls="image-file"
+              aria-label="Choose or drop a project image"
+            >
+              <div class="image-preview" id="image-preview">
+                <span>No image selected</span>
+              </div>
+              <span class="drop-copy">
+                Drag and drop an image here, or click to browse
+              </span>
+              <span class="optimization-status" id="optimization-status" hidden></span>
+            </div>
+            <input
+              id="image-file"
+              name="image"
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              hidden
+            />
+            <p class="field-help">
+              JPEG, PNG, WebP or GIF. Maximum size 10 MB.
+            </p>
+            <input name="image_path" type="hidden" />
+          </fieldset>
+        </div>
+
+        <p id="form-status" class="status" role="alert"></p>
+        <div class="dialog-actions">
+          <button id="cancel-project" class="btn secondary" type="button">
+            Cancel
+          </button>
+          <button id="save-project" class="btn primary" type="submit">
+            Save project
+          </button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="delete-dialog" class="confirm-dialog">
+      <h2>Delete project?</h2>
+      <p id="delete-message"></p>
+      <div class="dialog-actions">
+        <button id="cancel-delete" class="btn secondary" type="button">
+          Cancel
+        </button>
+        <button id="confirm-delete" class="btn danger" type="button">
+          Delete
+        </button>
+      </div>
+    </dialog>
+
+    <script src="supabase-config.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="admin.js"></script>
+  </body>
+</html>
