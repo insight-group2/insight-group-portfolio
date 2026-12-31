@@ -189,20 +189,20 @@
           </label>
 
           <fieldset class="image-field wide">
-            <legend>Project image</legend>
+            <legend>Project gallery images</legend>
+            <div class="image-preview gallery-image-list" id="image-preview">
+              <span>No images selected</span>
+            </div>
             <div
               class="image-drop-area"
               id="image-drop-area"
               role="button"
               tabindex="0"
               aria-controls="image-file"
-              aria-label="Choose or drop a project image"
+              aria-label="Choose or drop project images"
             >
-              <div class="image-preview" id="image-preview">
-                <span>No image selected</span>
-              </div>
               <span class="drop-copy">
-                Drag and drop an image here, or click to browse
+                Drag and drop images here, or click to add images
               </span>
               <span class="optimization-status" id="optimization-status" hidden></span>
             </div>
@@ -210,11 +210,12 @@
               id="image-file"
               name="image"
               type="file"
+              multiple
               accept="image/jpeg,image/png,image/webp,image/gif"
               hidden
             />
             <p class="field-help">
-              JPEG, PNG, WebP or GIF. Maximum size 10 MB.
+              Add JPEG, PNG, WebP or GIF images. Maximum size 10 MB each. Use the controls on each preview to reorder or remove images.
             </p>
             <input name="image_path" type="hidden" />
           </fieldset>

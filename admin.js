@@ -25,6 +25,7 @@
   const projectDialog = document.querySelector('#project-dialog');
   const projectForm = document.querySelector('#project-form');
   const formStatus = document.querySelector('#form-status');
+  const saveButton = document.querySelector('#save-project');
   const imageInput = document.querySelector('#image-file');
   const imageDropArea = document.querySelector('#image-drop-area');
   const imagePreview = document.querySelector('#image-preview');
@@ -36,10 +37,11 @@
   let projects = [];
   let editingProject = null;
   let pendingDelete = null;
-  let previewUrl = null;
-  let pendingImageFile = null;
-  let originalImageSize = 0;
-  let optimizationVersion = 0;
+  let galleryItems = [];
+  let gallerySelectionVersion = 0;
+  let imageSelectionTasks = Promise.resolve();
+  let activeImageSelections = 0;
+  let savingProject = false;
 
   const OPTIMIZED_MAX_DIMENSION = 2000;
   const OPTIMIZED_QUALITY = 0.9;
@@ -108,15 +110,15 @@
   }
 
   function resetPreview() {
-    optimizationVersion += 1;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = null;
-    pendingImageFile = null;
-    originalImageSize = 0;
-    imagePreview.replaceChildren();
-    const label = document.createElement('span');
-    label.textContent = 'No image selected';
-    imagePreview.append(label);
+    gallerySelectionVersion += 1;
+    galleryItems.forEach((item) => {
+      if (item.localPreviewUrl) URL.revokeObjectURL(item.localPreviewUrl);
+    });
+    galleryItems = [];
+    imageInput.value = '';
+    projectForm.elements.image_path.value = '';
+    projectForm.elements.image_alt.value = '';
+    renderImagePreviews();
     setOptimizationStatus();
   }
 
@@ -204,88 +206,219 @@
     }
   }
 
-  async function selectImage(file) {
-    if (!file) {
-      resetPreview();
-      return;
-    }
-    if (!ALLOWED_TYPES.includes(file.type)) {
-      setStatus(formStatus, 'Choose a JPEG, PNG, WebP or GIF image.', 'error');
-      imageInput.value = '';
-      pendingImageFile = null;
-      resetPreview();
-      return;
-    }
-    if (file.size > MAX_IMAGE_BYTES) {
-      setStatus(formStatus, 'The selected image exceeds 10 MB.', 'error');
-      imageInput.value = '';
-      pendingImageFile = null;
-      resetPreview();
-      return;
-    }
-
-    const version = ++optimizationVersion;
-    originalImageSize = file.size;
-    pendingImageFile = file;
-    setOptimizationStatus('Optimizing image…', true);
-    setStatus(formStatus, '');
-
-    let optimized;
-    try {
-      optimized = await optimizeImage(file);
-    } catch (error) {
-      optimized = {
-        file,
-        type: file.type,
-        extension: file.name.split('.').pop()?.toLowerCase() || 'jpg',
-        optimized: false,
-      };
-      setStatus(
-        formStatus,
-        'Optimization failed; the original image will be used.',
-        'error',
-      );
-    }
-
-    if (version !== optimizationVersion) return;
-    if (!optimized.file || optimized.file.size === 0) {
-      pendingImageFile = file;
-      setStatus(formStatus, 'Image optimization failed. Please choose another file.', 'error');
-      resetPreview();
-      return;
-    }
-    if (optimized.file.size > MAX_IMAGE_BYTES) {
-      pendingImageFile = file;
-      setStatus(formStatus, 'The optimized image exceeds 10 MB.', 'error');
-      resetPreview();
-      return;
-    }
-
-    pendingImageFile = optimized.file;
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = URL.createObjectURL(optimized.file);
-    showPreview(previewUrl);
-
-    const saved = Math.max(0, originalImageSize - optimized.file.size);
-    const percentage = originalImageSize
-      ? Math.round((saved / originalImageSize) * 100)
-      : 0;
-    setOptimizationStatus(
-      optimized.optimized
-        ? `Optimization complete · ${formatFileSize(originalImageSize)} → ${formatFileSize(optimized.file.size)} · ${percentage}% saved`
-        : optimized.type === 'image/gif'
-          ? `GIF kept unchanged · ${formatFileSize(originalImageSize)} · animation preserved`
-          : `Optimization complete · original kept · ${formatFileSize(originalImageSize)} · optimized output was not smaller`,
-      true,
-    );
+  function imageFingerprint(file) {
+    return [
+      file.name.toLowerCase(),
+      file.size,
+      file.lastModified,
+      file.type,
+    ].join(':');
   }
 
-  function showPreview(source) {
+  function syncGalleryCoverFields() {
+    const cover = galleryItems[0];
+    projectForm.elements.image_path.value = cover?.image_path || '';
+    projectForm.elements.image_alt.value = cover?.image_alt || '';
+  }
+
+  function preserveGalleryCoverAlt() {
+    if (galleryItems.length) {
+      galleryItems[0].image_alt =
+        projectForm.elements.image_alt.value.trim() || null;
+    }
+  }
+
+  function renderImagePreviews() {
     imagePreview.replaceChildren();
-    const img = document.createElement('img');
-    img.alt = 'Selected project image preview';
-    img.src = source;
-    imagePreview.append(img);
+    if (!galleryItems.length) {
+      imagePreview.append(createElement('span', '', 'No images selected'));
+      return;
+    }
+
+    galleryItems.forEach((item, index) => {
+      const card = createElement('article', 'gallery-image-item');
+      const image = createElement('img', 'gallery-image-preview');
+      image.alt =
+        item.image_alt ||
+        `${projectForm.elements.title.value.trim() || 'Project'} image ${index + 1}`;
+      image.src = item.localPreviewUrl || getImageUrl(item.image_path);
+      image.addEventListener(
+        'error',
+        () => {
+          image.alt = 'Image preview unavailable';
+        },
+        { once: true },
+      );
+
+      const meta = createElement('div', 'gallery-image-meta');
+      meta.append(
+        createElement('span', '', `Image ${index + 1}`),
+        ...(index === 0
+          ? [createElement('span', 'gallery-image-cover', 'Cover')]
+          : []),
+      );
+
+      const controls = createElement('div', 'gallery-image-controls');
+      const moveUp = createButton('Move up', 'secondary', () =>
+        moveGalleryImage(index, -1),
+      );
+      const moveDown = createButton('Move down', 'secondary', () =>
+        moveGalleryImage(index, 1),
+      );
+      moveUp.setAttribute('aria-label', `Move image ${index + 1} up`);
+      moveDown.setAttribute('aria-label', `Move image ${index + 1} down`);
+      moveUp.disabled = index === 0;
+      moveDown.disabled = index === galleryItems.length - 1;
+      const remove = createButton('Remove', 'danger', () =>
+        removeGalleryImage(index),
+      );
+      remove.setAttribute('aria-label', `Remove image ${index + 1}`);
+      controls.append(
+        moveUp,
+        moveDown,
+        remove,
+      );
+      card.append(image, meta, controls);
+      imagePreview.append(card);
+    });
+  }
+
+  function moveGalleryImage(index, offset) {
+    preserveGalleryCoverAlt();
+    const target = index + offset;
+    if (target < 0 || target >= galleryItems.length) return;
+    [galleryItems[index], galleryItems[target]] = [
+      galleryItems[target],
+      galleryItems[index],
+    ];
+    syncGalleryCoverFields();
+    renderImagePreviews();
+  }
+
+  function removeGalleryImage(index) {
+    preserveGalleryCoverAlt();
+    const [removed] = galleryItems.splice(index, 1);
+    if (removed?.localPreviewUrl) URL.revokeObjectURL(removed.localPreviewUrl);
+    syncGalleryCoverFields();
+    renderImagePreviews();
+  }
+
+  async function selectImages(files, version) {
+    if (version !== gallerySelectionVersion) return;
+    if (!files.length) {
+      imageInput.value = '';
+      return;
+    }
+
+    const coverAltBeforeSelection =
+      projectForm.elements.image_alt.value.trim();
+    const hadGalleryItems = galleryItems.length > 0;
+    preserveGalleryCoverAlt();
+    const errors = [];
+    let added = 0;
+    let duplicates = 0;
+    const fingerprints = new Set(
+      galleryItems.map((item) => item.fingerprint).filter(Boolean),
+    );
+    imageInput.value = '';
+    setOptimizationStatus(`Preparing ${files.length} image(s)…`, true);
+
+    for (const file of files) {
+      if (!ALLOWED_TYPES.includes(file.type)) {
+        errors.push(`${file.name}: choose a JPEG, PNG, WebP or GIF image.`);
+        continue;
+      }
+      if (file.size > MAX_IMAGE_BYTES) {
+        errors.push(`${file.name}: the image exceeds 10 MB.`);
+        continue;
+      }
+
+      const fingerprint = imageFingerprint(file);
+      if (fingerprints.has(fingerprint)) {
+        duplicates += 1;
+        continue;
+      }
+      fingerprints.add(fingerprint);
+
+      let optimized;
+      try {
+        optimized = await optimizeImage(file);
+      } catch {
+        optimized = { file, optimized: false, type: file.type };
+        errors.push(`${file.name}: optimization failed; the original will be used.`);
+      }
+
+      if (version !== gallerySelectionVersion) return;
+      if (!optimized.file || optimized.file.size === 0) {
+        errors.push(`${file.name}: image optimization produced an empty file.`);
+        continue;
+      }
+      if (optimized.file.size > MAX_IMAGE_BYTES) {
+        errors.push(`${file.name}: the optimized image exceeds 10 MB.`);
+        continue;
+      }
+
+      const duplicateAddedDuringOptimization = galleryItems.some(
+        (item) => item.fingerprint === fingerprint,
+      );
+      if (duplicateAddedDuringOptimization) {
+        duplicates += 1;
+        continue;
+      }
+
+      galleryItems.push({
+        file: optimized.file,
+        fingerprint,
+        image_path: '',
+        image_alt: null,
+        localPreviewUrl: URL.createObjectURL(optimized.file),
+        uploadedPath: '',
+      });
+      added += 1;
+    }
+
+    if (added && !hadGalleryItems && coverAltBeforeSelection) {
+      galleryItems[0].image_alt = coverAltBeforeSelection;
+    }
+    if (galleryItems.length) {
+      syncGalleryCoverFields();
+    } else {
+      projectForm.elements.image_path.value = '';
+    }
+    renderImagePreviews();
+    setOptimizationStatus(
+      `${added} image(s) added · ${galleryItems.length} in gallery${duplicates ? ` · skipped ${duplicates} duplicate(s)` : ''}`,
+      true,
+    );
+    setStatus(formStatus, errors.join(' '), errors.length ? 'error' : '');
+  }
+
+  function queueImageSelection(files) {
+    if (!files.length) {
+      imageInput.value = '';
+      return;
+    }
+    imageInput.value = '';
+    if (savingProject) {
+      setStatus(formStatus, 'Wait for the project save to finish before adding images.', 'error');
+      return;
+    }
+
+    const version = gallerySelectionVersion;
+    activeImageSelections += 1;
+    saveButton.disabled = true;
+    imageSelectionTasks = imageSelectionTasks
+      .catch((error) => {
+        setStatus(formStatus, `Could not prepare images: ${error.message}`, 'error');
+      })
+      .then(() => selectImages(files, version))
+      .catch((error) => {
+        setStatus(formStatus, `Could not prepare images: ${error.message}`, 'error');
+      })
+      .finally(() => {
+        activeImageSelections -= 1;
+        saveButton.disabled = savingProject || activeImageSelections > 0;
+      });
   }
 
   function getImageUrl(path) {
@@ -371,18 +504,49 @@
     projectForm.reset();
     resetPreview();
     setFormValues(project || {});
+    const savedGallery = Array.isArray(project?.gallery_images)
+      ? [...project.gallery_images].sort(
+          (left, right) => left.display_order - right.display_order,
+        )
+      : [];
+    galleryItems = savedGallery.map((image) => ({
+      image_path: image.image_path,
+      image_alt:
+        image.image_alt ||
+        (image.image_path === project?.image_path
+          ? project.image_alt || null
+          : null),
+      localPreviewUrl: '',
+      file: null,
+      fingerprint: '',
+      uploadedPath: '',
+    }));
+    if (
+      project?.image_path &&
+      !galleryItems.some((image) => image.image_path === project.image_path)
+    ) {
+      galleryItems.unshift({
+        image_path: project.image_path,
+        image_alt: project.image_alt || null,
+        localPreviewUrl: '',
+        file: null,
+        fingerprint: '',
+        uploadedPath: '',
+      });
+    }
+    syncGalleryCoverFields();
+    renderImagePreviews();
     document.querySelector('#form-title').textContent = project
       ? 'Edit project'
       : 'Add project';
     setStatus(formStatus, '');
-    if (project?.image_path) showPreview(getImageUrl(project.image_path));
     projectDialog.showModal();
   }
 
   function closeProjectDialog() {
+    if (savingProject) return;
     projectDialog.close();
     editingProject = null;
-    pendingImageFile = null;
     resetPreview();
   }
 
@@ -412,12 +576,14 @@
 
     visible.forEach((project) => {
       const card = createElement('article', 'project-card');
-      const image = getImageUrl(project.image_path);
+      const cover = project.gallery_images?.[0];
+      const image = getImageUrl(cover?.image_path || project.image_path);
       let thumbnail;
       if (image) {
         thumbnail = createElement('img', 'project-thumbnail');
         thumbnail.src = image;
-        thumbnail.alt = project.image_alt || project.title || '';
+        thumbnail.alt =
+          cover?.image_alt || project.image_alt || project.title || '';
       } else {
         thumbnail = createElement('div', 'project-thumbnail empty', 'No image');
       }
@@ -478,11 +644,48 @@
       setStatus(globalStatus, `Could not load projects: ${error.message}`, 'error');
       emptyState.hidden = false;
       emptyState.textContent = 'Projects could not be loaded.';
-      return;
+      return false;
     }
 
-    projects = Array.isArray(data) ? data : [];
+    const loadedProjects = Array.isArray(data) ? data : [];
+    let galleryRows = [];
+    if (loadedProjects.length) {
+      const galleryResult = await supabase
+        .from('project_gallery_images')
+        .select('project_id,image_path,image_alt,display_order')
+        .in(
+          'project_id',
+          loadedProjects.map((project) => project.id),
+        )
+        .order('display_order', { ascending: true });
+
+      if (galleryResult.error) {
+        setStatus(
+          globalStatus,
+          `Could not load gallery images: ${galleryResult.error.message}`,
+          'error',
+        );
+        emptyState.hidden = false;
+        emptyState.textContent =
+          'Project gallery images could not be loaded. Try again before editing projects.';
+        return false;
+      }
+      galleryRows = galleryResult.data || [];
+    }
+
+    const galleriesByProject = new Map();
+    galleryRows.forEach((image) => {
+      const projectGallery = galleriesByProject.get(image.project_id) || [];
+      projectGallery.push(image);
+      galleriesByProject.set(image.project_id, projectGallery);
+    });
+    projects = loadedProjects.map((project) => ({
+      ...project,
+      gallery_images: galleriesByProject.get(project.id) || [],
+    }));
+    emptyState.textContent = 'No projects found.';
     renderProjects();
+    return true;
   }
 
   function safeFileName(name) {
@@ -512,36 +715,151 @@
     return `projects/${token}-${baseName}.${extension}`;
   }
 
-  async function uploadPendingImage() {
-    if (!pendingImageFile) return projectForm.elements.image_path.value;
+  async function uploadPendingImages(uploadedPaths) {
+    for (const item of galleryItems) {
+      if (!item.file || item.uploadedPath) continue;
+      if (!ALLOWED_TYPES.includes(item.file.type)) {
+        throw new Error('Choose JPEG, PNG, WebP or GIF images.');
+      }
+      if (item.file.size > MAX_IMAGE_BYTES) {
+        throw new Error('An image exceeds the 10 MB size limit.');
+      }
 
-    if (!ALLOWED_TYPES.includes(pendingImageFile.type)) {
-      throw new Error('Choose a JPEG, PNG, WebP or GIF image.');
+      const path = makeImagePath(item.file);
+      const { error } = await supabase.storage.from(BUCKET).upload(
+        path,
+        item.file,
+        {
+          contentType: item.file.type,
+          upsert: false,
+        },
+      );
+      if (error) throw error;
+
+      item.image_path = path;
+      item.uploadedPath = path;
+      uploadedPaths.push(path);
     }
-    if (pendingImageFile.size > MAX_IMAGE_BYTES) {
-      throw new Error('The selected image exceeds 10 MB.');
-    }
-
-    const path = makeImagePath(pendingImageFile);
-    const { error } = await supabase.storage
-      .from(BUCKET)
-      .upload(path, pendingImageFile, {
-        contentType: pendingImageFile.type,
-        upsert: false,
-      });
-
-    if (error) throw error;
-    return path;
   }
 
-  async function deleteOldImage(path) {
-    if (!path) return;
-    const { error } = await supabase.storage.from(BUCKET).remove([path]);
+  function projectImagePaths(project) {
+    return [
+      ...new Set(
+        [
+          project?.image_path,
+          ...(project?.gallery_images || []).map((image) => image.image_path),
+        ].filter(Boolean),
+      ),
+    ];
+  }
+
+  async function cleanupStoragePaths(paths) {
+    const uniquePaths = [...new Set(paths.filter(Boolean))];
+    if (!uniquePaths.length) {
+      return { removedPaths: [], retainedPaths: [], failedPaths: [], error: '' };
+    }
+
+    try {
+      const [projectRefs, galleryRefs] = await Promise.all([
+        supabase
+          .from('projects')
+          .select('image_path')
+          .in('image_path', uniquePaths),
+        supabase
+          .from('project_gallery_images')
+          .select('image_path')
+          .in('image_path', uniquePaths),
+      ]);
+      if (projectRefs.error) throw projectRefs.error;
+      if (galleryRefs.error) throw galleryRefs.error;
+
+      const referencedPaths = new Set([
+        ...(projectRefs.data || []).map((project) => project.image_path),
+        ...(galleryRefs.data || []).map((image) => image.image_path),
+      ]);
+      const retainedPaths = uniquePaths.filter((path) =>
+        referencedPaths.has(path),
+      );
+      const removablePaths = uniquePaths.filter(
+        (path) => !referencedPaths.has(path),
+      );
+      if (!removablePaths.length) {
+        return {
+          removedPaths: [],
+          retainedPaths,
+          failedPaths: [],
+          error: '',
+        };
+      }
+
+      const { error } = await supabase.storage
+        .from(BUCKET)
+        .remove(removablePaths);
+      if (error) throw error;
+      return {
+        removedPaths: removablePaths,
+        retainedPaths,
+        failedPaths: [],
+        error: '',
+      };
+    } catch (error) {
+      return {
+        removedPaths: [],
+        retainedPaths: [],
+        failedPaths: uniquePaths,
+        error: error.message || 'Storage cleanup failed.',
+      };
+    }
+  }
+
+  async function rollbackSavedProject(projectId, previousProject) {
+    if (!previousProject) {
+      const { error } = await supabase.rpc('admin_delete_project', {
+        p_id: projectId,
+      });
+      if (error) throw error;
+      return;
+    }
+
+    const { error } = await supabase.rpc('admin_update_project', {
+      p_id: projectId,
+      p_title: previousProject.title,
+      p_category: previousProject.category,
+      p_description: previousProject.description,
+      p_image_path: previousProject.image_path || null,
+      p_image_alt: previousProject.image_alt || null,
+      p_project_url: previousProject.project_url || null,
+      p_role: previousProject.role || null,
+      p_creator_name: previousProject.creator_name || null,
+      p_size: previousProject.size || null,
+      p_display_order: previousProject.display_order,
+      p_published: Boolean(previousProject.published),
+    });
     if (error) throw error;
+  }
+
+  function cleanupSummary(result) {
+    const messages = [];
+    if (result.failedPaths.length) {
+      messages.push(
+        `Could not clean up ${result.failedPaths.length} Storage object(s): ${result.error}`,
+      );
+    }
+    if (result.retainedPaths.length) {
+      messages.push(
+        `Retained ${result.retainedPaths.length} object(s) still referenced by a project.`,
+      );
+    }
+    return messages.join(' ');
   }
 
   async function saveProject(event) {
     event.preventDefault();
+    if (savingProject) return;
+    if (activeImageSelections) {
+      setStatus(formStatus, 'Wait for image preparation to finish before saving.', 'error');
+      return;
+    }
     setStatus(formStatus, '');
     const values = projectFromForm();
     const validationError = validateProject(values);
@@ -550,21 +868,32 @@
       return;
     }
 
-    const saveButton = document.querySelector('#save-project');
+    const closeButton = document.querySelector('#close-project-dialog');
+    const cancelButton = document.querySelector('#cancel-project');
+    savingProject = true;
     saveButton.disabled = true;
+    closeButton.disabled = true;
+    cancelButton.disabled = true;
     saveButton.textContent = 'Saving…';
 
-    const previousImagePath = editingProject?.image_path || '';
-    let uploadedPath = '';
+    const previousProject = editingProject;
+    const previousPaths = projectImagePaths(previousProject);
+    const uploadedPaths = [];
+    let projectId = previousProject?.id || '';
+    let parentSaved = false;
+    let gallerySaved = false;
 
     try {
-      uploadedPath = await uploadPendingImage();
-      values.image_path = uploadedPath;
+      preserveGalleryCoverAlt();
+      await uploadPendingImages(uploadedPaths);
+      syncGalleryCoverFields();
+      values.image_path = galleryItems[0]?.image_path || '';
+      values.image_alt = galleryItems[0]?.image_alt || '';
 
       let result;
-      if (editingProject) {
+      if (previousProject) {
         result = await supabase.rpc('admin_update_project', {
-          p_id: editingProject.id,
+          p_id: previousProject.id,
           p_title: values.title,
           p_category: values.category,
           p_description: values.description,
@@ -594,35 +923,99 @@
       }
 
       if (result.error) throw result.error;
-
-      if (
-        uploadedPath &&
-        previousImagePath &&
-        previousImagePath !== uploadedPath
-      ) {
-        try {
-          await deleteOldImage(previousImagePath);
-        } catch (cleanupError) {
-          console.warn('Project saved, but old image cleanup failed:', cleanupError);
-        }
+      parentSaved = true;
+      if (!projectId) {
+        const createdProject = Array.isArray(result.data)
+          ? result.data[0]
+          : result.data;
+        projectId = createdProject?.id || '';
+      }
+      if (!projectId) {
+        throw new Error('The saved project ID could not be confirmed.');
       }
 
-      closeProjectDialog();
-      setStatus(globalStatus, 'Project saved.', 'success');
-      await loadProjects();
+      const { error: galleryError } = await supabase.rpc(
+        'admin_replace_project_gallery_images',
+        {
+          p_project_id: projectId,
+          p_images: galleryItems.map((image) => ({
+            image_path: image.image_path,
+            image_alt: image.image_alt || null,
+          })),
+        },
+      );
+      if (galleryError) throw galleryError;
+      gallerySaved = true;
     } catch (error) {
-      if (uploadedPath) {
+      let rollbackMessage = '';
+      if (parentSaved && !gallerySaved && projectId) {
         try {
-          await supabase.storage.from(BUCKET).remove([uploadedPath]);
-        } catch (cleanupError) {
-          console.warn('Could not clean up failed upload:', cleanupError);
+          await rollbackSavedProject(projectId, previousProject);
+          parentSaved = false;
+        } catch (rollbackError) {
+          rollbackMessage = ` Parent rollback failed: ${rollbackError.message}. Newly uploaded images were retained.`;
         }
       }
-      setStatus(formStatus, error.message || 'Could not save the project.', 'error');
+
+      let cleanupResult = {
+        removedPaths: [],
+        retainedPaths: [],
+        failedPaths: [],
+        error: '',
+      };
+      if (uploadedPaths.length && !parentSaved) {
+        cleanupResult = await cleanupStoragePaths(uploadedPaths);
+        const removed = new Set(cleanupResult.removedPaths);
+        galleryItems.forEach((image) => {
+          if (removed.has(image.uploadedPath)) {
+            image.uploadedPath = '';
+            image.image_path = '';
+          }
+        });
+        syncGalleryCoverFields();
+        renderImagePreviews();
+      }
+
+      const cleanupMessage = cleanupSummary(cleanupResult);
+      const retainedMessage =
+        cleanupResult.retainedPaths.length && !cleanupMessage
+          ? ' Newly uploaded images were retained because project records still reference them.'
+          : '';
+      setStatus(
+        formStatus,
+        `Could not save the project: ${error.message || 'Unexpected error.'}${rollbackMessage}${cleanupMessage ? ` ${cleanupMessage}` : ''}${retainedMessage}`,
+        'error',
+      );
+      return;
     } finally {
-      saveButton.disabled = false;
+      savingProject = false;
+      saveButton.disabled = activeImageSelections > 0;
+      closeButton.disabled = false;
+      cancelButton.disabled = false;
       saveButton.textContent = 'Save project';
     }
+
+    const newPaths = new Set(galleryItems.map((image) => image.image_path).filter(Boolean));
+    const obsoletePaths = previousPaths.filter((path) => !newPaths.has(path));
+    closeProjectDialog();
+    const cleanupResult = await cleanupStoragePaths(obsoletePaths);
+    const cleanupMessage = cleanupSummary(cleanupResult);
+    const projectsLoaded = await loadProjects();
+    if (!projectsLoaded) {
+      if (cleanupMessage) {
+        setStatus(
+          globalStatus,
+          `${globalStatus.textContent} ${cleanupMessage}`,
+          'error',
+        );
+      }
+      return;
+    }
+    setStatus(
+      globalStatus,
+      cleanupMessage ? `Project saved. ${cleanupMessage}` : 'Project saved.',
+      cleanupResult.failedPaths.length ? 'error' : 'success',
+    );
   }
 
   async function togglePublished(project) {
@@ -648,28 +1041,38 @@
 
   async function confirmDelete() {
     if (!pendingDelete) return;
+    const project = pendingDelete;
+    const paths = projectImagePaths(project);
     const button = document.querySelector('#confirm-delete');
     button.disabled = true;
     setStatus(globalStatus, '');
 
     try {
       const { error } = await supabase.rpc('admin_delete_project', {
-        p_id: pendingDelete.id,
+        p_id: project.id,
       });
       if (error) throw error;
 
-      if (pendingDelete.image_path) {
-        try {
-          await deleteOldImage(pendingDelete.image_path);
-        } catch (cleanupError) {
-          console.warn('Project deleted, but image cleanup failed:', cleanupError);
-        }
-      }
-
       deleteDialog.close();
       pendingDelete = null;
-      setStatus(globalStatus, 'Project deleted.', 'success');
-      await loadProjects();
+      const cleanupResult = await cleanupStoragePaths(paths);
+      const cleanupMessage = cleanupSummary(cleanupResult);
+      const projectsLoaded = await loadProjects();
+      if (!projectsLoaded) {
+        if (cleanupMessage) {
+          setStatus(
+            globalStatus,
+            `${globalStatus.textContent} ${cleanupMessage}`,
+            'error',
+          );
+        }
+        return;
+      }
+      setStatus(
+        globalStatus,
+        cleanupMessage ? `Project deleted. ${cleanupMessage}` : 'Project deleted.',
+        cleanupResult.failedPaths.length ? 'error' : 'success',
+      );
     } catch (error) {
       setStatus(globalStatus, `Could not delete project: ${error.message}`, 'error');
     } finally {
@@ -715,7 +1118,7 @@
   document.querySelector('#confirm-delete').addEventListener('click', confirmDelete);
   projectForm.addEventListener('submit', saveProject);
   imageInput.addEventListener('change', () => {
-    selectImage(imageInput.files?.[0]);
+    queueImageSelection(Array.from(imageInput.files || []));
   });
 
   imageDropArea.addEventListener('click', () => imageInput.click());
@@ -747,12 +1150,12 @@
     event.preventDefault();
     event.stopPropagation();
     imageDropArea.classList.remove('drag-over');
-    const file = event.dataTransfer?.files?.[0];
-    if (!file) {
-      setStatus(formStatus, 'Drop an image file into the upload area.', 'error');
+    const files = Array.from(event.dataTransfer?.files || []);
+    if (!files.length) {
+      setStatus(formStatus, 'Drop one or more image files into the upload area.', 'error');
       return;
     }
-    selectImage(file);
+    queueImageSelection(files);
   });
 
   document.addEventListener('dragover', (event) => event.preventDefault());

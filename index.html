@@ -238,12 +238,18 @@
         .burger {
           display: block;
         }
+        header.s {
+          backdrop-filter: none;
+        }
         nav ul {
           position: fixed;
           inset: 0;
+          z-index: 1;
+          overflow-y: auto;
+          overscroll-behavior: contain;
           background: var(--bg);
           flex-direction: column;
-          justify-content: center;
+          justify-content: safe center;
           align-items: flex-start;
           padding: 2rem 2.5rem;
           gap: 1rem;
@@ -553,6 +559,131 @@
         height: auto;
         object-fit: contain;
         border-radius: 6px;
+      }
+      .stage.expanding-gallery {
+        height: min(65vh, 600px);
+        display: flex;
+      }
+      .gallery-track {
+        display: flex;
+        width: 100%;
+        height: 100%;
+        gap: 0.5rem;
+      }
+      .gallery-panel {
+        position: relative;
+        flex: 1 1 0;
+        min-width: clamp(48px, 6vw, 88px);
+        height: 100%;
+        overflow: hidden;
+        border: 0;
+        border-radius: 4px;
+        padding: 0;
+        background: var(--bg2);
+        cursor: pointer;
+        transition: flex-grow 0.4s var(--ease);
+      }
+      .gallery-panel.is-active {
+        flex-grow: 5;
+      }
+      .gallery-panel img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: center;
+        background: var(--bg2);
+      }
+      .gallery-panel.is-active img {
+        object-fit: cover;
+      }
+      .gallery-carousel .gallery-track {
+        gap: 0;
+        transition: transform 0.35s var(--ease);
+      }
+      .gallery-carousel .gallery-panel {
+        flex: 0 0 100%;
+        width: 100%;
+        min-width: 0;
+        cursor: grab;
+      }
+      .gallery-carousel .gallery-panel img {
+        object-fit: contain;
+      }
+      .gallery-carousel.is-dragging .gallery-track {
+        transition: none;
+      }
+      .gallery-carousel.is-dragging .gallery-panel {
+        cursor: grabbing;
+      }
+      @media (min-width: 561px) {
+        .stage.expanding-gallery.gallery-carousel {
+          height: min(90vh, 760px);
+        }
+      }
+      .gallery-arrow {
+        position: absolute;
+        top: 50%;
+        z-index: 1;
+        display: grid;
+        width: 44px;
+        height: 44px;
+        place-items: center;
+        border: 1px solid rgba(255, 255, 255, 0.55);
+        border-radius: 50%;
+        padding: 0;
+        transform: translateY(-50%);
+        background: rgba(19, 20, 23, 0.72);
+        color: #fff;
+        font: 600 1.6rem/1 var(--b);
+        cursor: pointer;
+        opacity: 0.2;
+        transition: opacity 0.2s ease;
+      }
+      .gallery-arrow-previous {
+        left: 0.75rem;
+      }
+      .gallery-arrow-next {
+        right: 0.75rem;
+      }
+      .gallery-carousel:hover .gallery-arrow,
+      .gallery-carousel:focus-within .gallery-arrow {
+        opacity: 1;
+      }
+      .gallery-panel.image-error,
+      .stage.image-error {
+        display: grid;
+        min-height: 180px;
+        place-items: center;
+        color: var(--mut);
+        background: var(--bg2);
+      }
+      .gallery-image-error {
+        padding: 1rem;
+        text-align: center;
+      }
+      .stage.expanding-gallery .gallery-track {
+        touch-action: pan-y;
+        user-select: none;
+      }
+      @media (max-width: 560px) {
+        .stage.expanding-gallery {
+          height: min(62vh, 520px);
+          min-height: 240px;
+        }
+        .stage.expanding-gallery .gallery-track {
+          gap: 0;
+          transition: transform 0.3s var(--ease);
+        }
+        .gallery-carousel .gallery-arrow {
+          display: none;
+        }
+        .gallery-panel,
+        .gallery-panel.is-active {
+          flex: 0 0 100%;
+          width: 100%;
+          border-radius: 0;
+        }
       }
       .stage .art {
         position: absolute;
@@ -1327,11 +1458,50 @@
           return;
         }
 
+        const projectRows = data || [];
+        let galleryRows = [];
+        if (projectRows.length) {
+          try {
+            const galleryResult = await publicSupabase
+              .from('project_gallery_images')
+              .select('project_id,image_path,display_order')
+              .in(
+                'project_id',
+                projectRows.map((project) => project.id),
+              )
+              .order('display_order', { ascending: true });
+
+            if (galleryResult.error) {
+              console.warn(
+                'Project gallery images could not be loaded; using legacy cover images.',
+                galleryResult.error.message,
+              );
+            } else {
+              galleryRows = galleryResult.data || [];
+            }
+          } catch (galleryError) {
+            console.warn(
+              'Project gallery images could not be loaded; using legacy cover images.',
+              galleryError.message,
+            );
+          }
+        }
+
+        const galleryUrlsByProject = new Map();
+        galleryRows.forEach((image) => {
+          const url = publicImageUrl(image.image_path);
+          if (!isValidImageUrl(url)) return;
+          const projectImages = galleryUrlsByProject.get(image.project_id) || [];
+          projectImages.push(url);
+          galleryUrlsByProject.set(image.project_id, projectImages);
+        });
+
         P = (data || []).map((project) => ({
           title: project.title,
           category: project.category,
           description: project.description,
           image: publicImageUrl(project.image_path),
+          galleryImages: galleryUrlsByProject.get(project.id) || [],
           imageAlt: project.image_alt || project.title || '',
           url: project.project_url || '',
           creatorName: project.creator_name || '',
@@ -1395,16 +1565,314 @@
       // project viewer
       const dlg = $('#dlg'),
         pb = $('#pbody');
+      let galleryTimer = null,
+        galleryClickResetTimer = null,
+        galleryController = null,
+        activeGallery = null,
+        activeGalleryIndex = 0,
+        galleryPaused = false;
+      function clearGalleryTimer() {
+        if (galleryTimer !== null) {
+          clearInterval(galleryTimer);
+          galleryTimer = null;
+        }
+      }
+      function destroyProjectGallery() {
+        clearGalleryTimer();
+        if (galleryClickResetTimer !== null) {
+          clearTimeout(galleryClickResetTimer);
+          galleryClickResetTimer = null;
+        }
+        galleryController?.abort();
+        galleryController = null;
+        activeGallery = null;
+        activeGalleryIndex = 0;
+        galleryPaused = false;
+      }
+      function isValidImageUrl(value) {
+        if (typeof value !== 'string' || !value.trim()) return false;
+        try {
+          const url = new URL(value.trim(), document.baseURI);
+          return url.protocol === 'http:' || url.protocol === 'https:';
+        } catch {
+          return false;
+        }
+      }
+      function projectImageUrls(project) {
+        const galleryImages = Array.isArray(project.galleryImages)
+          ? project.galleryImages.filter(isValidImageUrl).map((url) => url.trim())
+          : [];
+        if (galleryImages.length) return galleryImages;
+        return isValidImageUrl(project.image) ? [project.image.trim()] : [];
+      }
+      function setGalleryPanel(index) {
+        if (!activeGallery) return;
+        const panels = $$('.gallery-panel', activeGallery);
+        if (!panels.length) return;
+        activeGalleryIndex = (index + panels.length) % panels.length;
+        panels.forEach((panel, panelIndex) => {
+          const isActive = panelIndex === activeGalleryIndex;
+          panel.classList.toggle('is-active', isActive);
+          panel.setAttribute('aria-pressed', String(isActive));
+        });
+        const track = $('.gallery-track', activeGallery);
+        const useSlideshow =
+          activeGallery.classList.contains('gallery-carousel') ||
+          matchMedia('(max-width: 560px)').matches;
+        track.style.transform = useSlideshow
+          ? `translateX(-${activeGalleryIndex * 100}%)`
+          : '';
+      }
+      function startGalleryRotation() {
+        clearGalleryTimer();
+        if (!activeGallery || !dlg.open || galleryPaused) return;
+        galleryTimer = setInterval(() => {
+          setGalleryPanel(activeGalleryIndex + 1);
+        }, 3000);
+      }
+      function showImageError(image) {
+        const placeholder = document.createElement('span');
+        placeholder.className = 'gallery-image-error';
+        placeholder.textContent = 'Image unavailable';
+        image.closest('.gallery-panel, .stage')?.classList.add('image-error');
+        image.replaceWith(placeholder);
+      }
+      function setupProjectGallery(gallery, images, title) {
+        const isCarousel = images.length > 3;
+        gallery.classList.toggle('gallery-carousel', isCarousel);
+        activeGallery = gallery;
+        activeGalleryIndex = 0;
+        galleryPaused = false;
+        galleryController = new AbortController();
+        const { signal } = galleryController;
+        const track = document.createElement('div');
+        track.className = 'gallery-track';
+
+        images.forEach((url, index) => {
+          const panel = document.createElement('button');
+          panel.type = 'button';
+          panel.className = 'gallery-panel';
+          panel.setAttribute('aria-label', `Show image ${index + 1} of ${images.length} for ${title}`);
+          panel.setAttribute('aria-pressed', 'false');
+          panel.dataset.galleryIndex = String(index);
+
+          const image = document.createElement('img');
+          image.alt = `${title} — image ${index + 1}`;
+          image.decoding = 'async';
+          image.addEventListener('error', () => showImageError(image), { once: true });
+          image.src = url;
+          panel.append(image);
+          track.append(panel);
+        });
+        gallery.replaceChildren(track);
+        if (isCarousel) {
+          const previous = document.createElement('button');
+          previous.type = 'button';
+          previous.className = 'gallery-arrow gallery-arrow-previous';
+          previous.dataset.galleryDirection = 'previous';
+          previous.setAttribute('aria-label', 'Previous image');
+          previous.textContent = '←';
+
+          const next = document.createElement('button');
+          next.type = 'button';
+          next.className = 'gallery-arrow gallery-arrow-next';
+          next.dataset.galleryDirection = 'next';
+          next.setAttribute('aria-label', 'Next image');
+          next.textContent = '→';
+
+          gallery.append(previous, next);
+        }
+        setGalleryPanel(0);
+
+        let touchStart = null,
+          suppressGalleryClick = false,
+          dragPointerId = null,
+          dragStartX = 0,
+          dragDeltaX = 0;
+        function suppressNextGalleryClick() {
+          suppressGalleryClick = true;
+          if (galleryClickResetTimer !== null) {
+            clearTimeout(galleryClickResetTimer);
+          }
+          galleryClickResetTimer = setTimeout(() => {
+            suppressGalleryClick = false;
+            galleryClickResetTimer = null;
+          }, 400);
+        }
+        function finishPointerDrag(event, shouldAdvance) {
+          if (event.pointerId !== dragPointerId) return;
+          const moved = Math.abs(dragDeltaX) > 6;
+          dragPointerId = null;
+          gallery.classList.remove('is-dragging');
+          if (shouldAdvance && moved && Math.abs(dragDeltaX) > 45) {
+            setGalleryPanel(activeGalleryIndex + (dragDeltaX < 0 ? 1 : -1));
+          } else {
+            setGalleryPanel(activeGalleryIndex);
+          }
+          if (moved) suppressNextGalleryClick();
+        }
+
+        gallery.addEventListener(
+          'dragstart',
+          (event) => {
+            if (isCarousel) event.preventDefault();
+          },
+          { signal },
+        );
+        gallery.addEventListener(
+          'pointerdown',
+          (event) => {
+            if (
+              !isCarousel ||
+              event.pointerType === 'touch' ||
+              event.button !== 0 ||
+              event.target.closest('.gallery-arrow')
+            ) {
+              return;
+            }
+            dragPointerId = event.pointerId;
+            dragStartX = event.clientX;
+            dragDeltaX = 0;
+            galleryPaused = true;
+            clearGalleryTimer();
+            gallery.classList.add('is-dragging');
+            event.preventDefault();
+            gallery.setPointerCapture(event.pointerId);
+          },
+          { signal },
+        );
+        gallery.addEventListener(
+          'pointermove',
+          (event) => {
+            if (event.pointerId !== dragPointerId) return;
+            dragDeltaX = event.clientX - dragStartX;
+            if (Math.abs(dragDeltaX) <= 6) return;
+            const offset = activeGalleryIndex * 100;
+            $('.gallery-track', gallery).style.transform =
+              `translateX(calc(-${offset}% + ${dragDeltaX}px))`;
+          },
+          { signal },
+        );
+        gallery.addEventListener(
+          'pointerup',
+          (event) => finishPointerDrag(event, true),
+          { signal },
+        );
+        gallery.addEventListener(
+          'pointercancel',
+          (event) => finishPointerDrag(event, false),
+          { signal },
+        );
+        gallery.addEventListener(
+          'lostpointercapture',
+          (event) => finishPointerDrag(event, false),
+          { signal },
+        );
+        gallery.addEventListener(
+          'pointerover',
+          (event) => {
+            if (event.pointerType === 'touch') return;
+            galleryPaused = true;
+            clearGalleryTimer();
+            if (isCarousel) return;
+            const panel = event.target.closest('.gallery-panel');
+            if (!panel || !gallery.contains(panel)) return;
+            setGalleryPanel(Number(panel.dataset.galleryIndex));
+          },
+          { signal },
+        );
+        gallery.addEventListener(
+          'pointerleave',
+          (event) => {
+            if (event.pointerType === 'touch') return;
+            galleryPaused = false;
+            startGalleryRotation();
+          },
+          { signal },
+        );
+        gallery.addEventListener(
+          'click',
+          (event) => {
+            const arrow = event.target.closest('.gallery-arrow');
+            if (arrow && gallery.contains(arrow)) {
+              event.preventDefault();
+              event.stopPropagation();
+              const direction = arrow.dataset.galleryDirection === 'next' ? 1 : -1;
+              setGalleryPanel(activeGalleryIndex + direction);
+              startGalleryRotation();
+              return;
+            }
+            if (suppressGalleryClick) {
+              event.preventDefault();
+              suppressGalleryClick = false;
+              if (galleryClickResetTimer !== null) {
+                clearTimeout(galleryClickResetTimer);
+                galleryClickResetTimer = null;
+              }
+              return;
+            }
+            const panel = event.target.closest('.gallery-panel');
+            if (panel) setGalleryPanel(Number(panel.dataset.galleryIndex));
+          },
+          { signal },
+        );
+        gallery.addEventListener(
+          'touchstart',
+          (event) => {
+            if (event.changedTouches.length !== 1) return;
+            const touch = event.changedTouches[0];
+            touchStart = { x: touch.clientX, y: touch.clientY };
+            galleryPaused = true;
+            clearGalleryTimer();
+          },
+          { passive: true, signal },
+        );
+        gallery.addEventListener(
+          'touchend',
+          (event) => {
+            if (touchStart && event.changedTouches.length) {
+              const touch = event.changedTouches[0];
+              const deltaX = touch.clientX - touchStart.x;
+              const deltaY = touch.clientY - touchStart.y;
+              if (Math.abs(deltaX) > 45 && Math.abs(deltaX) > Math.abs(deltaY)) {
+                setGalleryPanel(activeGalleryIndex + (deltaX < 0 ? 1 : -1));
+                suppressNextGalleryClick();
+              }
+            }
+            touchStart = null;
+            galleryPaused = false;
+            startGalleryRotation();
+          },
+          { passive: true, signal },
+        );
+        gallery.addEventListener(
+          'touchcancel',
+          () => {
+            touchStart = null;
+            galleryPaused = false;
+            startGalleryRotation();
+          },
+          { passive: true, signal },
+        );
+        addEventListener(
+          'resize',
+          () => setGalleryPanel(activeGalleryIndex),
+          { signal },
+        );
+        startGalleryRotation();
+      }
       function vis() {
         return P.map((p, i) => i).filter(
           (i) => cur === 'All Work' || P[i].category === cur,
         );
       }
       function show(i) {
+        destroyProjectGallery();
         const p = P[i],
           v = vis(),
           n = v[(v.indexOf(i) + 1) % v.length],
           pv = v[(v.indexOf(i) - 1 + v.length) % v.length];
+        const images = projectImageUrls(p);
         const relatedUrl =
             p.category === 'Website Design'
               ? 'https://github.com/insight-group2'
@@ -1417,11 +1885,33 @@
             p.creatorName && p.creatorName.trim()
               ? `<div class="creator-credit"><h4>${CREATOR_LABELS[p.category] || 'Creator'}</h4><p>${p.creatorName.trim()}</p></div>`
               : '';
+        const imageMarkup =
+          images.length > 1
+            ? '<div class="stage expanding-gallery" id="project-image-gallery" role="group" aria-label="Project images"></div>'
+            : images.length === 1
+              ? '<div class="stage" id="project-single-image"></div>'
+              : '<div class="stage no-image"><div class="art" aria-hidden="true"></div></div>';
         pb.innerHTML = `<h2 style="margin-top:1rem">${p.title}</h2>
-${p.image ? `<div class="stage"><img class="detail-image" src="${p.image}" alt="${p.title}" decoding="async"></div>` : '<div class="stage no-image"><div class="art" aria-hidden="true"></div></div>'}
+${imageMarkup}
 <div class="meta"><div><h4>Category</h4><p>${p.category}</p></div>${creatorCredit}${p.role ? `<div><h4>Role</h4><p>${p.role}</p></div>` : ''}<div><h4>Description</h4><p>${p.description}</p></div></div>
 <div class="pn">${v.length > 1 ? `<button class="btn" data-n="${pv}">← Previous</button><button class="btn" data-n="${n}">Next →</button>` : ''}${p.url ? `<a class="btn p" href="${p.url}" target="_blank" rel="noopener noreferrer">Visit Website</a>` : ''}<a class="btn" href="#contact" id="cta">Discuss a project</a></div>
 <a class="related-link" href="${relatedUrl}" target="_blank" rel="noopener noreferrer">${relatedText}</a>`;
+        const gallery = $('#project-image-gallery', pb);
+        if (gallery) setupProjectGallery(gallery, images, p.title);
+        const singleImageStage = $('#project-single-image', pb);
+        if (singleImageStage) {
+          const detailImage = document.createElement('img');
+          detailImage.className = 'detail-image';
+          detailImage.alt = p.title;
+          detailImage.decoding = 'async';
+          detailImage.addEventListener(
+            'error',
+            () => showImageError(detailImage),
+            { once: true },
+          );
+          detailImage.src = images[0];
+          singleImageStage.append(detailImage);
+        }
         $$('[data-n]', pb).forEach(
           (b) =>
             (b.onclick = () => {
@@ -1442,9 +1932,17 @@ ${p.image ? `<div class="stage"><img class="detail-image" src="${p.image}" alt="
         if (k) {
           show(+k.dataset.i);
           dlg.showModal();
+          startGalleryRotation();
           $('#close').focus();
         }
       };
+      dlg.addEventListener('close', destroyProjectGallery);
+      dlg.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && dlg.open) {
+          event.preventDefault();
+          dlg.close();
+        }
+      });
       $('#close').onclick = () => dlg.close();
       // reveals + active nav
       const io = new IntersectionObserver(
